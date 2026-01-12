@@ -1,0 +1,6 @@
+node_modules
+.myrepovault
+.env
+backend
+.git
+.gitignore
