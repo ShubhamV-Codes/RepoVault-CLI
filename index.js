@@ -46,7 +46,7 @@ program
       };
 
       const res = await axios.post(
-        "https://repovault.onrender.com/repo/create",
+        "http://localhost:3000/repo/create",
         payload
       );
 
@@ -73,13 +73,13 @@ program
         },
       ]);
 
-      const res = await axios.post("https://repovault.onrender.com/login", answers);
+      const res = await axios.post("http://localhost:3000/login", answers);
       const { token, userId } = res.data;
 
       await saveConfig({
         token,
         userId,
-        baseUrl: "https://repovault.onrender.com",
+        baseUrl: "http://localhost:3000",
       });
 
       console.log("✅ Login successful");
@@ -203,7 +203,6 @@ program
       const configPath = path.join(repoDir, "config.json");
       const commitsPath = path.join(repoDir, "commits.json");
 
-      // Check if files exist
       if (!(await fs.pathExists(configPath))) {
         console.log("❌ Config file not found");
         return;
@@ -236,15 +235,24 @@ program
       console.log(`📝 Commit message: ${lastCommit.message}`);
       console.log(`📁 Files in commit: ${lastCommit.files.length}`);
 
-      // 🔥 Read actual file contents, not just paths
-      const files = await readCommittedFiles(lastCommit.files);
+      // 🔥 Read actual file contents
+      const filesWithContent = await readCommittedFiles(lastCommit.files);
       
-      if (!files || files.length === 0) {
+      if (!filesWithContent || filesWithContent.length === 0) {
         console.log("❌ No files to push");
         return;
       }
 
+      // 🔥 CRITICAL: Transform to match server format
+      // Server expects: { filename, content, size }
+      const files = filesWithContent.map(f => ({
+        filename: f.path,  // Server expects 'filename', not 'path'
+        content: f.content,
+        size: f.content.length
+      }));
+
       console.log(`📤 Pushing ${files.length} files...`);
+      console.log(`🔍 Files:`, files.map(f => `${f.filename} (${f.size} bytes)`).join(', '));
 
       let headers = {
         "Content-Type": "application/json"
@@ -259,20 +267,14 @@ program
         console.log("⚠️  No auth token found, pushing without authentication");
       }
 
-      // 🔥 Add proper error handling and timeout
       const response = await axios.post(
         `${remote.url}/repo/${remote.repoId}/push`,
-        { 
-          files,
-          commitId: lastCommit.id,
-          message: lastCommit.message,
-          timestamp: lastCommit.timestamp
-        },
+        { files },
         { 
           headers,
-          timeout: 30000, // 30 second timeout
+          timeout: 30000,
           validateStatus: function (status) {
-            return status < 500; // Resolve only if status < 500
+            return status < 500;
           }
         }
       );
@@ -292,24 +294,17 @@ program
       console.error("❌ Push failed:");
       
       if (err.response) {
-        // Server responded with error status
         console.error(`   Status: ${err.response.status}`);
         console.error(`   Message: ${err.response.data?.message || JSON.stringify(err.response.data)}`);
       } else if (err.request) {
-        // Request was made but no response received
         console.error("   No response from server.");
         console.error("   ⚠️  Is the server running on the configured URL?");
-        console.error(`   ⚠️  Check if ${err.config?.baseURL || err.config?.url} is accessible`);
       } else if (err.code === 'ECONNREFUSED') {
         console.error("   Connection refused. Server is not running.");
       } else if (err.code === 'ETIMEDOUT') {
         console.error("   Request timed out. Server took too long to respond.");
       } else {
-        // Something else happened
         console.error(`   ${err.message}`);
-        if (err.stack) {
-          console.error("   Stack trace:", err.stack);
-        }
       }
     }
   });
@@ -331,6 +326,8 @@ program
       );
       const auth = await readConfig();
 
+      console.log("📥 Pulling from repository...");
+
       const res = await axios.get(
         `${auth.baseUrl}/repo/${localConfig.repoId}/pull`,
         {
@@ -338,10 +335,20 @@ program
         }
       );
 
-      await writeFiles(res.data.files || []);
+      const files = res.data.files || [];
+      
+      console.log(`📦 Received ${files.length} files`);
+      
+      // Transform server format back to local format
+      const transformedFiles = files.map(f => ({
+        path: f.filename,  // Convert filename back to path
+        content: f.content
+      }));
+
+      await writeFiles(transformedFiles);
       console.log("✅ Pull successful");
     } catch (err) {
-      console.error("❌", err.response?.data || err.message);
+      console.error("❌ Pull failed:", err.response?.data || err.message);
     }
   });
 
