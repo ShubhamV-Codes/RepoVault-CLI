@@ -1,6 +1,6 @@
 {
   "name": "repovault",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "CLI tool for RepoVault (GitHub-like platform)",
   "bin": {
     "repovault": "index.js"
