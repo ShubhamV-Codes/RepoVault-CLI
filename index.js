@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const { version } = require("./package.json");
+
 import { Command } from "commander";
 import axios from "axios";
 import fs from "fs-extra";
@@ -18,7 +22,7 @@ const program = new Command();
 program
   .name("repovault")
   .description("RepoVault CLI")
-  .version("1.0.0");
+  .version(version);
 
 /* ---------------- CREATE REPO ---------------- */
 program
@@ -42,7 +46,7 @@ program
       };
 
       const res = await axios.post(
-        "http://localhost:3000/repo/create",
+        "https://repovault.onrender.com/repo/create",
         payload
       );
 
@@ -69,13 +73,13 @@ program
         },
       ]);
 
-      const res = await axios.post("http://localhost:3000/login", answers);
+      const res = await axios.post("https://repovault.onrender.com/login", answers);
       const { token, userId } = res.data;
 
       await saveConfig({
         token,
         userId,
-        baseUrl: "http://localhost:3000",
+        baseUrl: "https://repovault.onrender.com",
       });
 
       console.log("✅ Login successful");
@@ -128,34 +132,33 @@ program
         console.log("🔥 NEW IGNORE LOGIC ACTIVE 🔥");
 
         const walk = async (dir) => {
-  const items = await fs.readdir(dir);
+          const items = await fs.readdir(dir);
 
-  for (const item of items) {
-    const full = path.join(dir, item);
-    const relPath = path.relative(process.cwd(), full);
+          for (const item of items) {
+            const full = path.join(dir, item);
+            const relPath = path.relative(process.cwd(), full);
 
-    // 🔥 Normalize for Windows + Unix
-    const normalized = relPath.replace(/\\/g, "/");
+            // 🔥 Normalize for Windows + Unix
+            const normalized = relPath.replace(/\\/g, "/");
 
-    // 🔥 Ignore if path starts with ignored folder
-    if (
-      ignored.some((ig) =>
-        normalized === ig || normalized.startsWith(ig + "/")
-      )
-    ) {
-      continue;
-    }
+            // 🔥 Ignore if path starts with ignored folder
+            if (
+              ignored.some((ig) =>
+                normalized === ig || normalized.startsWith(ig + "/")
+              )
+            ) {
+              continue;
+            }
 
-    const stat = await fs.stat(full);
+            const stat = await fs.stat(full);
 
-    if (stat.isDirectory()) {
-      await walk(full);
-    } else {
-      filesToAdd.push(normalized);
-    }
-  }
-};
-
+            if (stat.isDirectory()) {
+              await walk(full);
+            } else {
+              filesToAdd.push(normalized);
+            }
+          }
+        };
 
         await walk(process.cwd());
       } else {
@@ -170,7 +173,6 @@ program
       console.error("❌", err.message);
     }
   });
-
 
 /* ---------------- COMMIT ---------------- */
 program
@@ -201,11 +203,22 @@ program
       const configPath = path.join(repoDir, "config.json");
       const commitsPath = path.join(repoDir, "commits.json");
 
+      // Check if files exist
+      if (!(await fs.pathExists(configPath))) {
+        console.log("❌ Config file not found");
+        return;
+      }
+
+      if (!(await fs.pathExists(commitsPath))) {
+        console.log("❌ No commits file found");
+        return;
+      }
+
       const config = await fs.readJson(configPath);
       const commits = await fs.readJson(commitsPath);
 
-      if (!commits.commits.length) {
-        console.log("❌ No commits found");
+      if (!commits.commits || commits.commits.length === 0) {
+        console.log("❌ No commits found. Create a commit first with: repovault commit -m 'message'");
         return;
       }
 
@@ -218,31 +231,88 @@ program
       }
 
       const lastCommit = commits.commits.at(-1);
-      const files = await readCommittedFiles(lastCommit.files);
+      
+      console.log(`📦 Preparing to push commit: ${lastCommit.id}`);
+      console.log(`📝 Commit message: ${lastCommit.message}`);
+      console.log(`📁 Files in commit: ${lastCommit.files.length}`);
 
-      let headers = {};
-      try {
-        const auth = await readConfig();
-        headers.Authorization = `Bearer ${auth.token}`;
-      } catch {
-        // login optional for now
+      // 🔥 Read actual file contents, not just paths
+      const files = await readCommittedFiles(lastCommit.files);
+      
+      if (!files || files.length === 0) {
+        console.log("❌ No files to push");
+        return;
       }
 
-      await axios.post(
+      console.log(`📤 Pushing ${files.length} files...`);
+
+      let headers = {
+        "Content-Type": "application/json"
+      };
+      
+      try {
+        const auth = await readConfig();
+        if (auth && auth.token) {
+          headers.Authorization = `Bearer ${auth.token}`;
+        }
+      } catch (err) {
+        console.log("⚠️  No auth token found, pushing without authentication");
+      }
+
+      // 🔥 Add proper error handling and timeout
+      const response = await axios.post(
         `${remote.url}/repo/${remote.repoId}/push`,
-        { files },
-        { headers }
+        { 
+          files,
+          commitId: lastCommit.id,
+          message: lastCommit.message,
+          timestamp: lastCommit.timestamp
+        },
+        { 
+          headers,
+          timeout: 30000, // 30 second timeout
+          validateStatus: function (status) {
+            return status < 500; // Resolve only if status < 500
+          }
+        }
       );
 
-      console.log(`✅ Pushed to ${remote.url} (${remote.repoId})`);
+      if (response.status >= 200 && response.status < 300) {
+        console.log(`✅ Successfully pushed to ${remote.url}`);
+        console.log(`📊 Repository ID: ${remote.repoId}`);
+        if (response.data) {
+          console.log(`📋 Server response:`, response.data);
+        }
+      } else {
+        console.error(`❌ Push failed with status ${response.status}`);
+        console.error(`📋 Response:`, response.data);
+      }
+      
     } catch (err) {
-      console.error(
-        "❌ Push failed:",
-        err.response?.data?.message || err.message
-      );
+      console.error("❌ Push failed:");
+      
+      if (err.response) {
+        // Server responded with error status
+        console.error(`   Status: ${err.response.status}`);
+        console.error(`   Message: ${err.response.data?.message || JSON.stringify(err.response.data)}`);
+      } else if (err.request) {
+        // Request was made but no response received
+        console.error("   No response from server.");
+        console.error("   ⚠️  Is the server running on the configured URL?");
+        console.error(`   ⚠️  Check if ${err.config?.baseURL || err.config?.url} is accessible`);
+      } else if (err.code === 'ECONNREFUSED') {
+        console.error("   Connection refused. Server is not running.");
+      } else if (err.code === 'ETIMEDOUT') {
+        console.error("   Request timed out. Server took too long to respond.");
+      } else {
+        // Something else happened
+        console.error(`   ${err.message}`);
+        if (err.stack) {
+          console.error("   Stack trace:", err.stack);
+        }
+      }
     }
   });
-
 
 /* ---------------- PULL ---------------- */
 program
@@ -344,7 +414,7 @@ program
       console.error("❌", err.message);
     }
   });
- 
+
 /* ---------------- REMOTE ---------------- */
 const remoteCmd = program
   .command("remote")
@@ -367,13 +437,14 @@ remoteCmd
 
     config.remotes ??= {};
     config.remotes[name] = {
-  url,
-  repoId, // 👈 yahin actual argument use karo
-};
+      url,
+      repoId,
+    };
 
-// optional but VERY IMPORTANT
-config.repoId = repoId;
-
+    // Also set the main repoId if not already set
+    if (!config.repoId) {
+      config.repoId = repoId;
+    }
 
     await fs.writeJson(configPath, config, { spaces: 2 });
     console.log(`✅ Remote '${name}' added`);
@@ -404,7 +475,5 @@ remoteCmd.action(async () => {
     console.log(`${name}\t${r.url}/repo/${r.repoId}`);
   });
 });
-
-
 
 program.parse();
