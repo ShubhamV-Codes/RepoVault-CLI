@@ -480,7 +480,7 @@ remoteCmd.action(async () => {
 
   Object.entries(remotes).forEach(([name, r]) => {
     console.log(`${name}\t${r.url}/repo/${r.repoId}`);
-  });
+  }); 
 });
 
 program.parse();
