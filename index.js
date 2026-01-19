@@ -108,33 +108,69 @@ program
         return;
       }
 
+      // 🔹 Read .repovaultignore from project root
+      const ignorePath = path.join(process.cwd(), ".repovaultignore");
+      let ignored = [];
+
+      if (await fs.pathExists(ignorePath)) {
+        ignored = (await fs.readFile(ignorePath, "utf-8"))
+          .split("\n")
+          .map(l => l.trim())
+          .filter(Boolean);
+      }
+
+      // Always ignore internal repo folder
+      ignored.push(".myrepovault");
+
       let filesToAdd = [];
 
       if (files.includes(".")) {
+        console.log("🔥 NEW IGNORE LOGIC ACTIVE 🔥");
+
         const walk = async (dir) => {
-          const items = await fs.readdir(dir);
-          for (const item of items) {
-            if ([".myrepovault", "node_modules"].includes(item)) continue;
+  const items = await fs.readdir(dir);
 
-            const full = path.join(dir, item);
-            const stat = await fs.stat(full);
+  for (const item of items) {
+    const full = path.join(dir, item);
+    const relPath = path.relative(process.cwd(), full);
 
-            if (stat.isDirectory()) await walk(full);
-            else filesToAdd.push(path.relative(process.cwd(), full));
-          }
-        };
+    // 🔥 Normalize for Windows + Unix
+    const normalized = relPath.replace(/\\/g, "/");
+
+    // 🔥 Ignore if path starts with ignored folder
+    if (
+      ignored.some((ig) =>
+        normalized === ig || normalized.startsWith(ig + "/")
+      )
+    ) {
+      continue;
+    }
+
+    const stat = await fs.stat(full);
+
+    if (stat.isDirectory()) {
+      await walk(full);
+    } else {
+      filesToAdd.push(normalized);
+    }
+  }
+};
+
+
         await walk(process.cwd());
       } else {
-        filesToAdd = files;
+        filesToAdd = files.filter(f => !ignored.includes(f));
       }
 
       await addFiles(filesToAdd);
+
       console.log("✅ Files staged:");
       filesToAdd.forEach((f) => console.log("  +", f));
     } catch (err) {
       console.error("❌", err.message);
     }
   });
+
 
 /* ---------------- COMMIT ---------------- */
 program
